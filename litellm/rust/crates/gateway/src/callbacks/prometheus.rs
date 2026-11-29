@@ -38,10 +38,11 @@ use litellm_callbacks_prometheus::{
     exposition::{self, CONTENT_TYPE, Scrape, render},
     families::{FamiliesError, default_store},
     labels::{LabelValues, Settings},
+    multiproc::Files,
     ops::{self, DeploymentFailure, DeploymentState, OpFacts, ProxyFailure},
     store::OVERFLOW_LABEL_VALUE,
 };
-use litellm_config::{Config, LitellmRole};
+use litellm_config::{Config, Environment, LitellmRole};
 use litellm_env::Lookup;
 use litellm_gateway_auth::Auth;
 use litellm_gateway_auth_core::{Allowlists, Model};
@@ -103,9 +104,22 @@ pub struct Metrics {
 
 impl Metrics {
     /// The logger's families with its default settings, and whether a scrape writes the
-    /// `_created` series, which `environment` decides.
-    pub fn new(environment: &dyn Lookup) -> Result<Arc<Self>, FamiliesError> {
-        let store = default_store(SeriesLimits::default(), Box::new(SystemClock::default()))?;
+    /// `_created` series, which `environment` decides. With `PROMETHEUS_MULTIPROC_DIR` every
+    /// series is also written to this process's files there, where Python's workers write
+    /// theirs, so `MultiProcessCollector` merges them.
+    pub fn new(
+        environment: &dyn Lookup,
+        variables: &Environment,
+    ) -> Result<Arc<Self>, FamiliesError> {
+        let files = variables
+            .prometheus_multiproc_dir
+            .as_ref()
+            .map(|directory| Files::new(directory, std::process::id()));
+        let store = default_store(
+            SeriesLimits::default(),
+            Box::new(SystemClock::default()),
+            files,
+        )?;
         Ok(Arc::new(Self::over(
             store,
             exposition::is_created_written(environment.get(DISABLE_CREATED).as_deref()),
@@ -607,8 +621,12 @@ mod tests {
     }
 
     fn metrics() -> Metrics {
-        let store = default_store(SeriesLimits::default(), Box::new(ManualClock::default()))
-            .unwrap_or_else(|error| panic!("{error}"));
+        let store = default_store(
+            SeriesLimits::default(),
+            Box::new(ManualClock::default()),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
         Metrics::over(store, false)
     }
 
